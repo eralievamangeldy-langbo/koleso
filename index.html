@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Ракета</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, system-ui, Segoe UI, Roboto, sans-serif;
+    background: #0d1421;
+    color: #fff;
+    min-height: 100vh;
+    padding: 12px;
+    padding-top: env(safe-area-inset-top, 12px);
+    padding-bottom: env(safe-area-inset-bottom, 12px);
+  }
+  .wrap { max-width: 480px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+  .top { display: flex; justify-content: space-between; align-items: center; background: #162032; padding: 12px 14px; border-radius: 14px; font-size: 16px; }
+  .top b { color: #ffd34d; }
+  .screen {
+    height: 260px; border-radius: 18px;
+    background: radial-gradient(circle at 50% 120%, #1e3a5f 0%, #0d1421 70%);
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    position: relative; overflow: hidden;
+  }
+  #mult { font-size: 64px; font-weight: 800; transition: color .2s; }
+  #mult.crash { color: #ff4d4d; }
+  #mult.win { color: #4dff88; }
+  #status { font-size: 16px; opacity: .8; margin-top: 6px; min-height: 22px; }
+  .bet-row { display: flex; gap: 8px; align-items: center; }
+  .bet-row button {
+    width: 52px; height: 52px; border: none; border-radius: 12px;
+    background: #22304a; color: #fff; font-size: 24px; font-weight: 700;
+  }
+  #bet {
+    flex: 1; height: 52px; border-radius: 12px; border: none; text-align: center;
+    background: #162032; color: #fff; font-size: 20px; font-weight: 700; outline: none;
+    -moz-appearance: textfield;
+  }
+  #bet::-webkit-inner-spin-button, #bet::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+  .quick { display: flex; gap: 8px; }
+  .quick button {
+    flex: 1; padding: 8px 0; border: none; border-radius: 10px;
+    background: #162032; color: #cfd8e6; font-size: 14px;
+  }
+  .big {
+    width: 100%; height: 60px; border: none; border-radius: 16px;
+    background: #2f80ed; color: #fff; font-size: 20px; font-weight: 800;
+  }
+  .big.cashout { background: #27ae60; }
+  .big:disabled { background: #3a4558; color: #8a94a6; }
+  #bonus {
+    width: 100%; height: 44px; border: none; border-radius: 12px;
+    background: #22304a; color: #ffd34d; font-size: 15px; font-weight: 700;
+  }
+  #bonus[hidden] { display: none; }
+  .note { font-size: 12px; opacity: .55; text-align: center; line-height: 1.4; }
+  h4 { font-size: 14px; opacity: .7; margin-top: 4px; }
+  #hist { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { padding: 6px 10px; border-radius: 10px; font-size: 13px; font-weight: 700; }
+  .chip.lo { background: #4a1f25; color: #ff8a8a; }
+  .chip.hi { background: #1f4a30; color: #8affb0; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="top">
+    <span>Баланс: <b id="bal">1000</b> 🪙</span>
+    <span id="info" style="opacity:.6;font-size:13px">Игра</span>
+  </div>
+
+  <div class="screen">
+    <div id="mult">1.00x</div>
+    <div id="status">Сделайте ставку</div>
+  </div>
+
+  <div class="bet-row">
+    <button id="minus">−</button>
+    <input id="bet" type="number" value="10" min="1" step="1">
+    <button id="plus">+</button>
+  </div>
+
+  <div class="quick">
+    <button data-v="10">10</button>
+    <button data-v="50">50</button>
+    <button data-v="100">100</button>
+    <button data-v="500">500</button>
+    <button data-v="max">Все</button>
+  </div>
+
+  <button id="action" class="big">Ставка</button>
+
+  <button id="bonus" hidden>Получить 500 монет</button>
+
+  <p class="note">Игровые монеты не имеют денежной стоимости и не выводятся. Это развлечение, а не азартная игра на деньги.</p>
+
+  <h4>Последние раунды</h4>
+  <div id="hist"></div>
+
+</div>
+
+<script>
+  // Telegram Mini App: растянуть на весь экран
+  const tg = window.Telegram && window.Telegram.WebApp;
+  if (tg) { tg.ready(); tg.expand(); }
+  const haptic = (type) => { try { tg && tg.HapticFeedback && tg.HapticFeedback.impactOccurred(type); } catch (e) {} };
+
+  // Состояние (хранится только в памяти, при перезагрузке сбрасывается)
+  let balance = 1000;
+  let phase = 'idle';      // idle | running | done
+  let bet = 0;             // текущая ставка
+  let cashed = false;      // игрок уже забрал выигрыш
+  let cashMult = 0;        // множитель, на котором забрали
+  let crashAt = 0;         // множитель краша
+  let startTime = 0;
+  let raf = null;
+  const history = [];
+
+  const $ = (id) => document.getElementById(id);
+  const betInput = $('bet');
+  const action = $('action');
+  const multEl = $('mult');
+  const statusEl = $('status');
+
+  function fmt(n) { return Math.floor(n * 100) / 100; }
+
+  function renderBalance() {
+    $('bal').textContent = balance;
+    $('bonus').hidden = balance >= 10;
+  }
+
+  function getBet() {
+    let v = Math.floor(Number(betInput.value));
+    if (!v || v < 1) v = 1;
+    if (v > balance) v = balance;
+    betInput.value = v;
+    return v;
+  }
+
+  // Множитель растёт экспоненциально со временем
+  function multAt(t) { return Math.exp(0.09 * t); }
+
+  // Случайная точка краша
+  function randomCrash() {
+    const r = Math.random();
+    return Math.max(1, 0.97 / (1 - r));
+  }
+
+  function setButtonIdle() {
+    action.textContent = 'Ставка';
+    action.className = 'big';
+    action.disabled = false;
+  }
+
+  function setButtonCashout(m) {
+    action.textContent = 'Забрать ' + fmt(bet * m) + ' 🪙';
+    action.className = 'big cashout';
+    action.disabled = false;
+  }
+
+  function startRound() {
+    bet = getBet();
+    if (bet > balance || bet < 1) return;
+    balance -= bet;
+    renderBalance();
+
+    phase = 'running';
+    cashed = false;
+    cashMult = 0;
+    crashAt = randomCrash();
+    startTime = performance.now();
+
+    multEl.className = '';
+    statusEl.textContent = 'Ракета взлетает...';
+    setButtonCashout(1);
+    haptic('light');
+
+    raf = requestAnimationFrame(tick);
+  }
+
+  function tick(now) {
+    const t = (now - startTime) / 1000;
+    const m = multAt(t);
+
+    if (m >= crashAt) {
+      crash();
+      return;
+    }
+
+    multEl.textContent = fmt(m).toFixed(2) + 'x';
+    if (!cashed) setButtonCashout(m);
+    raf = requestAnimationFrame(tick);
+  }
+
+  function cashout() {
+    if (phase !== 'running' || cashed) return;
+    const t = (performance.now() - startTime) / 1000;
+    const m = Math.min(multAt(t), crashAt);
+    cashed = true;
+    cashMult = fmt(m);
+    const win = Math.floor(bet * cashMult);
+    balance += win;
+    renderBalance();
+    statusEl.textContent = 'Выигрыш: +' + (win - bet) + ' 🪙';
+    multEl.className = 'win';
+    action.textContent = 'Забрано ✅';
+    action.className = 'big';
+    action.disabled = true;
+    haptic('medium');
+  }
+
+  function crash() {
+    cancelAnimationFrame(raf);
+    phase = 'done';
+    multEl.textContent = fmt(crashAt).toFixed(2) + 'x';
+    multEl.className = 'crash';
+
+    if (cashed) {
+      statusEl.textContent = 'Вы забрали на ' + cashMult.toFixed(2) + 'x';
+    } else {
+      statusEl.textContent = 'Краш! Ставка сгорела';
+    }
+
+    history.unshift({ m: fmt(crashAt), won: cashed });
+    if (history.length > 12) history.pop();
+    renderHistory();
+    haptic('heavy');
+
+    action.disabled = true;
+    action.textContent = 'Следующий раунд...';
+    setTimeout(() => {
+      phase = 'idle';
+      multEl.textContent = '1.00x';
+      multEl.className = '';
+      statusEl.textContent = 'Сделайте ставку';
+      setButtonIdle();
+    }, 2000);
+  }
+
+  function renderHistory() {
+    $('hist').innerHTML = history.map(h =>
+      `<span class="chip ${h.won ? 'hi' : 'lo'}">${h.m.toFixed(2)}x</span>`
+    ).join('');
+  }
+
+  action.addEventListener('click', () => {
+    if (phase === 'idle') startRound();
+    else if (phase === 'running' && !cashed) cashout();
+  });
+
+  $('minus').addEventListener('click', () => {
+    betInput.value = Math.max(1, Math.floor(Number(betInput.value) || 1) - 10);
+  });
+  $('plus').addEventListener('click', () => {
+    betInput.value = Math.floor(Number(betInput.value) || 1) + 10;
+  });
+  document.querySelectorAll('.quick button').forEach(b => {
+    b.addEventListener('click', () => {
+      const v = b.dataset.v;
+      betInput.value = v === 'max' ? balance : v;
+    });
+  });
+
+  $('bonus').addEventListener('click', () => {
+    balance += 500;
+    renderBalance();
+  });
+
+  renderBalance();
+</script>
+</body>
+</html>
